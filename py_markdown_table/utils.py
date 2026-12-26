@@ -5,6 +5,19 @@ from typing import Any, Sequence, TypeVar, overload
 _EMOJI_PRESENTATION = "\ufe0f"
 
 
+def _wide_char_count(text: str) -> int:
+    """Count characters in text that a monospace font draws two columns wide."""
+    if not text or text.isascii():
+        return 0
+    eaw = unicodedata.east_asian_width
+    last = len(text) - 1
+    return sum(
+        1
+        for index, char in enumerate(text)
+        if eaw(char) in ("W", "F") or (index < last and text[index + 1] == _EMOJI_PRESENTATION)
+    )
+
+
 def count_emojis(text: str) -> list[dict[str, Any]]:
     """Report the characters in a string that a monospace font draws two columns wide.
 
@@ -24,18 +37,22 @@ def count_emojis(text: str) -> list[dict[str, Any]]:
             width is over-estimated rather than silently too narrow.
     """
     return [
-        {"index": index, "value": char, "spacing": 2}
-        for index, char in enumerate(text)
-        if _is_double_width(text, index)
+        {"index": index, "value": text[index], "spacing": 2}
+        for index in _wide_char_indices(text)
     ]
 
 
-def _is_double_width(text: str, index: int) -> bool:
-    if unicodedata.east_asian_width(text[index]) in ("W", "F"):
-        return True
-    # U+FE0F asks for emoji presentation, which is drawn two columns wide even
-    # when the base character on its own is not.
-    return index + 1 < len(text) and text[index + 1] == _EMOJI_PRESENTATION
+def _wide_char_indices(text: str) -> list[int]:
+    """Return the indices of double-width characters in text."""
+    if not text or text.isascii():
+        return []
+    eaw = unicodedata.east_asian_width
+    last = len(text) - 1
+    return [
+        index
+        for index, char in enumerate(text)
+        if eaw(char) in ("W", "F") or (index < last and text[index + 1] == _EMOJI_PRESENTATION)
+    ]
 
 
 def find_longest_contiguous_strings(
@@ -54,21 +71,15 @@ def find_longest_contiguous_strings(
         Dict: Dictionary containing the minimal width of each column for the input data with keys
               corresponding to the table headers
     """
-    longest_strings = {}
+    longest_strings: dict[str, int] = {}
     if include_header:
         longest_strings = {key: len(key) for key in data[0].keys()}
     for dictionary in data:  # pylint: disable=R1702
         for key, value in dictionary.items():
             if isinstance(value, str):
-                max_length = 0
-                current_length = 0
-                for char in value:
-                    if char != delimiter:
-                        current_length += 1
-                        if current_length > max_length:
-                            max_length = current_length
-                    else:
-                        current_length = 0
+                max_length = (
+                    max(map(len, value.split(delimiter))) if delimiter else len(value)
+                )
                 if max_length > longest_strings.get(key, 0):
                     longest_strings[key] = max_length
     return longest_strings

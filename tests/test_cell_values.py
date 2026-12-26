@@ -33,6 +33,12 @@ def test_floats_round_without_touching_the_source_rows():
     assert data == [{"v": 1.2349}]
 
 
+def test_float_rounding_zero_rounds_to_whole_number():
+    out = markdown_table([{"v": 1.6}]).set_params(float_rounding=0).get_markdown()
+    assert "2.0" in out
+    assert "1.6" not in out
+
+
 def test_markdown_syntax_is_not_stripped_when_validation_is_skipped():
     cell = "a [link](http://example.com) and `code`"
     out = markdown_table([{"md": cell}], skip_data_validation=True).get_markdown()

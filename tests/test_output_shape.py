@@ -110,3 +110,10 @@ def test_wide_script_is_rectangular(emoji_spacing):
     data = [{"cjk": "日本語のテキスト", "mix": "ok \U0001f600 emoji", "n": 1}, {"cjk": "한글", "mix": "plain", "n": 22}]
     out = markdown_table(data).set_params(emoji_spacing=emoji_spacing).get_markdown()
     _assert_rectangular(out, mono=emoji_spacing == "mono")
+
+
+def test_wide_script_header_is_rectangular():
+    """Headers with wide characters must also be measured in display columns."""
+    data = [{"日本語": "a", "\U0001f60a": "ok"}]
+    out = markdown_table(data).set_params(emoji_spacing="mono").get_markdown()
+    _assert_rectangular(out, mono=True)

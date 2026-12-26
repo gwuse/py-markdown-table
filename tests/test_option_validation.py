@@ -36,6 +36,8 @@ def test_partial_column_dict_is_rejected(name, value):
         pytest.param({"emoji_spacing": "wide"}, id="unknown-emoji_spacing"),
         pytest.param({"multiline_strategy": "columns"}, id="unknown-multiline_strategy"),
         pytest.param({"float_rounding": -1}, id="negative-float_rounding"),
+        pytest.param({"float_rounding": True}, id="bool-float_rounding"),
+        pytest.param({"padding_width": {"col": False}}, id="bool-padding_width"),
     ],
 )
 def test_invalid_option_value_is_rejected(params):

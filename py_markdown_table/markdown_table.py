@@ -2,7 +2,12 @@
 """Class used to generate formatted markdown tables. See class description"""
 import math
 from typing import Any
-from py_markdown_table.utils import count_emojis, split_list_by_indices
+from py_markdown_table.utils import (
+    _EMOJI_PRESENTATION,
+    _wide_char_count,
+    _wide_char_indices,
+    split_list_by_indices,
+)
 
 
 class markdown_table:  # noqa: N801
@@ -40,6 +45,7 @@ class markdown_table:  # noqa: N801
     var_row_sep_last: str
     # every value rendered to a string, measured and wrapped from this copy
     _cells: list[dict[str, str]]
+    _columns: tuple[str, ...]
 
     def __init__(
         self,
@@ -61,6 +67,7 @@ class markdown_table:  # noqa: N801
             raise ValueError("Data variable contains no elements.")
         # own copy: rendering must never write back into the caller's rows
         self.data = [dict(row) for row in data]
+        self._columns = tuple(self.data[0].keys())
 
         # set defaults
         self.row_sep = "always"
@@ -229,7 +236,7 @@ class markdown_table:  # noqa: N801
         # Validate padding_width
         if isinstance(self.padding_width, dict):
             for column, width in self.padding_width.items():
-                if not isinstance(width, int) or not (0 <= width < 100000):
+                if isinstance(width, bool) or not isinstance(width, int) or not (0 <= width < 100000):
                     raise ValueError(f"padding_width[{column}] value of '{width}' is not valid. Possible range is 0 <= width < 100000.")
         else:
             raise ValueError(f"padding_width value of '{self.padding_width}' is not valid.")
@@ -239,8 +246,10 @@ class markdown_table:  # noqa: N801
             raise ValueError(f"padding_char value of '{self.padding_char}' is not valid. Please use a single character string.")
 
         # Validate float_rounding
-        if not isinstance(self.float_rounding, (type(None), int)) or (
-            isinstance(self.float_rounding, int) and self.float_rounding < 0
+        if (
+            isinstance(self.float_rounding, bool)
+            or not isinstance(self.float_rounding, (type(None), int))
+            or (isinstance(self.float_rounding, int) and self.float_rounding < 0)
         ):
             raise ValueError(
                 f"float_rounding value of '{self.float_rounding}' is not valid. Please use an integer >= 0 or leave as None."
@@ -290,18 +299,22 @@ class markdown_table:  # noqa: N801
         accept the same value types. Rounding happens here rather than while
         measuring so that no caller data is ever written to.
         """
-        self._cells = []
+        rounding = self.float_rounding
+        cells: list[dict[str, str]] = []
         for row in self.data:
-            cell = {}
+            cell: dict[str, str] = {}
             for key, value in row.items():
-                if self.float_rounding and isinstance(value, float):
-                    value = round(value, self.float_rounding)
+                if rounding is not None and isinstance(value, float):
+                    value = round(value, rounding)
                 # a line break is a line break whichever platform produced it;
                 # left alone, a bare carriage return is one column wide here
                 # and something else entirely in the renderer
-                text = str(value).replace("\r\n", "\n").replace("\r", "\n")
+                text = value if isinstance(value, str) else str(value)
+                if "\r" in text:
+                    text = text.replace("\r\n", "\n").replace("\r", "\n")
                 cell[key] = text
-            self._cells.append(cell)
+            cells.append(cell)
+        self._cells = cells
 
     def __reject_line_breaks(self) -> None:
         """Without column widths there is no way to render a line break.
@@ -328,33 +341,55 @@ class markdown_table:  # noqa: N801
                 raise ValueError("Dictionary keys are not uniform across data variable.")
 
     def __validate_multiline(self) -> None:
+        is_mono = self.emoji_spacing == "mono"
+        wrap_header = self.multiline_strategy in ("header", "rows_and_header")
+        for key in self._columns:
+            if key not in self.var_padding:
+                raise KeyError(f"Key '{key}' not found in var_padding.")
+            if wrap_header:
+                self.__validate_multiline_value(key, key, 0, is_mono)
+            elif self.__display_width(key) > self.var_padding[key]:
+                raise ValueError(
+                    f"The column name '{key}' is wider than the column width "
+                    f"allocated for it and cannot be wrapped by the "
+                    f"multiline_strategy '{self.multiline_strategy}'."
+                )
+
         for i, row in enumerate(self._cells):
-            for key in row.keys():
-                if key not in self.var_padding:
-                    raise KeyError(f"Key '{key}' not found in var_padding.")
-                # the header goes through the same wrapping code only when the
-                # strategy renders it, so otherwise it has to fit whole
-                if self.multiline_strategy in ["header", "rows_and_header"]:
-                    values = [key, row[key]]
-                else:
-                    values = [row[key]]
-                    if self.__display_width(key) > self.var_padding[key]:
+            for key in self._columns:
+                self.__validate_multiline_value(key, row[key], i, is_mono)
+
+    def __validate_multiline_value(
+        self, key: str, value: str, row_index: int, is_mono: bool
+    ) -> None:
+        content_width = self.__content_width(key)
+        max_possible = len(value) * 2 if is_mono else len(value)
+        if max_possible <= content_width:
+            return
+        delim = self.multiline_delimiter
+        for line in value.split("\n"):
+            if not is_mono:
+                if len(line) <= content_width:
+                    continue
+                for piece in line.split(delim):
+                    if len(piece) > content_width:
                         raise ValueError(
-                            f"The column name '{key}' is wider than the column width "
-                            f"allocated for it and cannot be wrapped by the "
-                            f"multiline_strategy '{self.multiline_strategy}'."
+                            f"There is a contiguous string:\n"
+                            f"'{piece}'\n"
+                            f"in the element [{row_index}] "
+                            f"which is longer than the allocated column width "
+                            f"for column '{key}' and padding_width '{self.padding_width[key]}'."
                         )
-                for value in values:
-                    for line in value.split("\n"):
-                        for piece, _ in self.__line_pieces(line):
-                            if self.__display_width(piece) > self.__content_width(key):
-                                raise ValueError(
-                                    f"There is a contiguous string:\n"
-                                    f"'{piece}'\n"
-                                    f"in the element [{i}] "
-                                    f"which is longer than the allocated column width "
-                                    f"for column '{key}' and padding_width '{self.padding_width[key]}'."
-                                )
+            else:
+                for piece, _ in self.__line_pieces(line):
+                    if self.__display_width(piece) > content_width:
+                        raise ValueError(
+                            f"There is a contiguous string:\n"
+                            f"'{piece}'\n"
+                            f"in the element [{row_index}] "
+                            f"which is longer than the allocated column width "
+                            f"for column '{key}' and padding_width '{self.padding_width[key]}'."
+                        )
 
     def __display_width(self, value: str) -> int:
         """Columns a value occupies when drawn.
@@ -363,7 +398,7 @@ class markdown_table:  # noqa: N801
         is drawn roughly twice as wide as the single code point it is made of.
         """
         if self.emoji_spacing == "mono":
-            return len(value) + len(count_emojis(value))
+            return len(value) + _wide_char_count(value)
         return len(value)
 
     def __content_width(self, key: str) -> int:
@@ -380,123 +415,149 @@ class markdown_table:  # noqa: N801
         character - the joining used to use the delimiter here, which turned
         `a\U0001f600b` into `a \U0001f600 b`.
         """
-        pieces = []
-        for position, word in enumerate(line.split(self.multiline_delimiter)):
-            parts = [word]
-            if self.emoji_spacing == "mono":
-                indices = [emoji["index"] for emoji in count_emojis(word)]
-                if indices:
-                    parts = split_list_by_indices(word, indices)
+        delim = self.multiline_delimiter
+        is_mono = self.emoji_spacing == "mono"
+        pieces: list[tuple[str, str]] = []
+        for position, word in enumerate(line.split(delim)):
+            if is_mono and not word.isascii():
+                indices = _wide_char_indices(word)
+                parts = split_list_by_indices(word, indices) if indices else [word]
+            else:
+                parts = [word]
             for part_index, part in enumerate(parts):
-                gap = self.multiline_delimiter if not part_index and position else ""
+                gap = delim if not part_index and position else ""
                 pieces.append((part, gap))
         return pieces
 
     @staticmethod
     def __join_pieces(pieces: list[tuple[str, str]]) -> str:
         """Put pieces back into one line; the first one keeps no separator."""
-        line = ""
-        for position, (text, gap) in enumerate(pieces):
-            line += text if position == 0 else gap + text
-        return line
+        return "".join(text if position == 0 else gap + text for position, (text, gap) in enumerate(pieces))
 
     def __get_padding(self) -> dict[str, int]:
         """Calculate table-wide padding from the prepared cells."""
-        padding = {key: len(key) for key in self.data[0].keys()}
-        for row in self._cells:
-            for key, value in row.items():
-                width = self.__display_width(value)
-                if padding[key] < width + self.padding_width[key]:
-                    padding[key] = width + self.padding_width[key]
+        is_mono = self.emoji_spacing == "mono"
+        padding = {key: self.__display_width(key) for key in self._columns}
+        pad_width = self.padding_width
+        if is_mono:
+            for row in self._cells:
+                for key, value in row.items():
+                    width = len(value) + _wide_char_count(value) + pad_width[key]
+                    if padding[key] < width:
+                        padding[key] = width
+        else:
+            for row in self._cells:
+                for key, value in row.items():
+                    width = len(value) + pad_width[key]
+                    if padding[key] < width:
+                        padding[key] = width
         return padding
 
     def __get_row_sep_str(self) -> str:
         if self.compact:
             return "|" + "|".join("-" for _ in self.var_padding) + "|"
-        row_sep_str = ""
-        for value in self.var_padding.values():
-            row_sep_str += "+" + "-" * value
-        row_sep_str += "+"
-        return row_sep_str
+        return "+" + "+".join("-" * value for value in self.var_padding.values()) + "+"
 
     def __get_margin(self, margin: int, key: str) -> int:
         # get column-specific alignment based on the column key (header)
-        if self.padding_weight[key] == "left":
-            right = 0
-        elif self.padding_weight[key] == "right":
-            right = margin
-        elif self.padding_weight[key] == "centerleft":
-            right = math.floor(margin / 2)
-        elif self.padding_weight[key] == "centerright":
-            right = math.ceil(margin / 2)
-        else:
-            right = math.floor(margin / 2)
-        return right
+        weight = self.padding_weight[key]
+        if weight == "left":
+            return 0
+        if weight == "right":
+            return margin
+        if weight == "centerright":
+            return math.ceil(margin / 2)
+        return math.floor(margin / 2)
 
     def __get_row(self, item: dict[str, str]) -> str:
         # checking if multiline variable for rows is set
-        if self.multiline and self.multiline_strategy in ["rows", "rows_and_header"]:
-            # local check if row needs to be split in multiple lines
-            multiline = False
-            for key in self.data[0].keys():
-                if self.__display_width(item[key]) > self.__content_width(key):
-                    multiline = True
-                if "\n" in item[key]:
-                    multiline = True
-
-            if multiline:
-                return self.__get_multiline_row(item)
-            return self.__get_normal_row(item)
-        # if multiline is not set it's not multiline and return regular row
+        if self.multiline and self.multiline_strategy in ("rows", "rows_and_header"):
+            is_mono = self.emoji_spacing == "mono"
+            pad_width = self.padding_width
+            var_padding = self.var_padding
+            for key in self._columns:
+                value = item[key]
+                if "\n" in value:
+                    return self.__get_multiline_row(item)
+                width = len(value) + _wide_char_count(value) if is_mono else len(value)
+                if width > var_padding[key] - pad_width[key]:
+                    return self.__get_multiline_row(item)
         return self.__get_normal_row(item)
+
+    def __format_cell(self, key: str, value: str) -> str:
+        wide_count = _wide_char_count(value) if self.emoji_spacing == "mono" else 0
+        local_padding = self.var_padding[key] - wide_count
+        margin = local_padding - len(value)
+        right = self.__get_margin(margin, key)
+        return value.rjust(local_padding - right, self.padding_char).ljust(
+            local_padding, self.padding_char
+        )
 
     def __get_normal_row(self, item: dict[str, str]) -> str:
         if self.compact:
-            return "|" + "|".join(str(item[key]) for key in self.data[0].keys()) + "|"
-        row = ""
-        for key in self.data[0].keys():
-            # preprend emoji pre-processing for cell values
-            emoji = []
-            if self.emoji_spacing == "mono":
-                emoji = count_emojis(item[key])
-            # extract column padding to local variable so that if emojis are present
-            # the cell can be rendered with the extra spacing needed
-            local_padding = self.var_padding[key] - len(emoji)
-            margin = local_padding - len(str(item[key]))
-            right = self.__get_margin(margin, key)
-            row += "|" + str(item[key]).rjust(
-                local_padding - right, self.padding_char
-            ).ljust(local_padding, self.padding_char)
-        row += "|"
-        return row
+            return "|" + "|".join(item[key] for key in self._columns) + "|"
+        return "|" + "|".join(self.__format_cell(key, item[key]) for key in self._columns) + "|"
 
-    def __get_multiline_row(self, item: dict[str, str]) -> str:  # noqa: C901
-        multiline_items = {}
+    def __wrap_line(self, line: str, content_width: int, is_mono: bool) -> list[str]:
+        """Wrap a single newline-free cell line to content_width in O(n) time."""
+        delim = self.multiline_delimiter
+        if not is_mono and len(line) <= content_width:
+            return [line]
+        if is_mono and len(line) * 2 <= content_width:
+            return [line]
+
+        pieces = self.__line_pieces(line)
+        if delim == _EMOJI_PRESENTATION:
+            wrapped: list[str] = []
+            single_row: list[tuple[str, str]] = []
+            for piece in pieces:
+                candidate = single_row + [piece]
+                if not single_row or self.__display_width(self.__join_pieces(candidate)) <= content_width:
+                    single_row = candidate
+                else:
+                    wrapped.append(self.__join_pieces(single_row))
+                    single_row = [piece]
+            if single_row:
+                wrapped.append(self.__join_pieces(single_row))
+            return wrapped
+
+        delim_width = self.__display_width(delim)
+        wrapped = []
+        current_parts: list[str] = []
+        current_width = 0
+        for part, gap in pieces:
+            part_width = (len(part) + _wide_char_count(part)) if is_mono else len(part)
+            if not current_parts:
+                current_parts.append(part)
+                current_width = part_width
+            else:
+                gap_width = delim_width if gap else 0
+                if current_width + gap_width + part_width <= content_width:
+                    if gap:
+                        current_parts.append(gap)
+                    current_parts.append(part)
+                    current_width += gap_width + part_width
+                else:
+                    wrapped.append("".join(current_parts))
+                    current_parts = [part]
+                    current_width = part_width
+        if current_parts:
+            wrapped.append("".join(current_parts))
+        return wrapped
+
+    def __get_multiline_row(self, item: dict[str, str]) -> str:
+        is_mono = self.emoji_spacing == "mono"
+        columns = self._columns
+        multiline_items: dict[str, list[str]] = {}
 
         # Process each column in the row
-        for key in self.data[0].keys():
-            multiline_row = []
+        for key in columns:
+            content_width = self.__content_width(key)
+            multiline_row: list[str] = []
             # First we split by embedded line breaks in order to correctly
-            # render lists and othe markdown elements which depend on newline offset
+            # render lists and other markdown elements which depend on newline offset
             for line in item[key].split("\n"):
-                # measure the line that would actually be printed, in the
-                # unit the terminal draws it, against the room left for content
-                remaining = self.__line_pieces(line)
-                single_row: list[tuple[str, str]] = []
-                while remaining:
-                    candidate = single_row + [remaining[0]]
-                    # a piece too wide for a line of its own still gets one,
-                    # rather than being reconsidered forever
-                    if len(candidate) == 1 or self.__display_width(
-                        self.__join_pieces(candidate)
-                    ) <= self.__content_width(key):
-                        single_row = candidate
-                        remaining.pop(0)
-                    else:
-                        multiline_row.append(self.__join_pieces(single_row))
-                        single_row = []
-                if single_row:
-                    multiline_row.append(self.__join_pieces(single_row))
+                multiline_row.extend(self.__wrap_line(line, content_width, is_mono))
             multiline_items[key] = multiline_row
 
         # Find the maximum number of rows in any column
@@ -504,64 +565,58 @@ class markdown_table:  # noqa: N801
 
         # Pad columns with fewer rows to ensure all columns have the same number of rows
         for key, value in multiline_items.items():
-            # in compact mode an empty cell is an empty string, not a run of
-            # padding characters
-            filler = "" if self.compact else self.padding_char * self.var_padding[key]
-            value.extend([filler] * (multiline_rows_max - len(value)))
+            missing = multiline_rows_max - len(value)
+            if missing:
+                # in compact mode an empty cell is an empty string, not a run of
+                # padding characters
+                filler = "" if self.compact else self.padding_char * self.var_padding[key]
+                value.extend([filler] * missing)
 
-        rows = ""
-        # Create the final output by combining rows from each column
-        for i in range(multiline_rows_max):
-            row_dict = {key: multiline_items[key][i] for key in self.data[0].keys()}
-            rows += self.__get_normal_row(row_dict)
-            if i < multiline_rows_max - 1:
-                rows += self.newline_char
-        return rows
-
+        if self.compact:
+            return self.newline_char.join(
+                "|" + "|".join(multiline_items[key][i] for key in columns) + "|"
+                for i in range(multiline_rows_max)
+            )
+        return self.newline_char.join(
+            "|" + "|".join(self.__format_cell(key, multiline_items[key][i]) for key in columns) + "|"
+            for i in range(multiline_rows_max)
+        )
 
     def get_header(self) -> str:
         """Get the header of the markdown table"""
-        header = ""
-        if self.row_sep in ["topbottom", "always"]:
-            header += self.newline_char + self.var_row_sep_last + self.newline_char
+        parts: list[str] = []
+        if self.row_sep in ("topbottom", "always"):
+            parts.append(self.newline_char + self.var_row_sep_last + self.newline_char)
 
         # if header is set to be multirow
-        if self.multiline and self.multiline_strategy in ["header", "rows_and_header"]:
+        if self.multiline and self.multiline_strategy in ("header", "rows_and_header"):
             # invert keys with values, so that we can reuse the multiline row function
-            inv_data = {k: k for k, _ in self.data[0].items()}
-            header += self.__get_multiline_row(inv_data)
-            header += self.newline_char
-        # else header is not rendered as multiple rows
+            inv_data = {k: k for k in self._columns}
+            parts.append(self.__get_multiline_row(inv_data) + self.newline_char)
         elif self.compact:
             # the header is just another row of values, without the padding
-            header += self.__get_normal_row({key: key for key in self.data[0].keys()}) + self.newline_char
+            parts.append("|" + "|".join(self._columns) + "|" + self.newline_char)
         else:
-            for key in self.data[0].keys():
-                margin = self.var_padding[key] - len(key)
-                right = self.__get_margin(margin, key)
-                header += "|" + key.rjust(
-                    self.var_padding[key] - right, self.padding_char
-                ).ljust(self.var_padding[key], self.padding_char)
-            header += "|" + self.newline_char
+            parts.append(
+                "|" + "|".join(self.__format_cell(key, key) for key in self._columns) + "|" + self.newline_char
+            )
 
         if self.row_sep == "always":
-            header += self.var_row_sep + self.newline_char
-        if self.row_sep == "markdown":
-            header += self.var_row_sep.replace("+", "|") + self.newline_char
-        return header
+            parts.append(self.var_row_sep + self.newline_char)
+        elif self.row_sep == "markdown":
+            parts.append(self.var_row_sep.replace("+", "|") + self.newline_char)
+        return "".join(parts)
 
     def get_body(self) -> str:
         """Get the body of the markdown table"""
-        rows = ""
-        for i, item in enumerate(self._cells):
-            rows += self.__get_row(item)
-            if i < len(self.data) - 1:
-                rows += self.newline_char
-            if self.row_sep == "always" and i < len(self.data) - 1:
-                rows += self.var_row_sep + self.newline_char
-            if self.row_sep in ["topbottom", "always"] and i == len(self.data) - 1:
-                rows += self.newline_char + self.var_row_sep_last
-        return rows
+        rendered_rows = [self.__get_row(item) for item in self._cells]
+        if self.row_sep == "always":
+            row_joiner = self.newline_char + self.var_row_sep + self.newline_char
+            return row_joiner.join(rendered_rows) + self.newline_char + self.var_row_sep_last
+        body = self.newline_char.join(rendered_rows)
+        if self.row_sep == "topbottom":
+            return body + self.newline_char + self.var_row_sep_last
+        return body
 
     def get_markdown(self) -> str:
         """Get the complete markdown table"""
